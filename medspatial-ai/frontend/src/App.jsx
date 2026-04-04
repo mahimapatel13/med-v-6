@@ -1,391 +1,153 @@
-/**
- * MedSpatial AI — Main Application
- * Root layout component managing global state and three-panel layout.
- */
-
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Header from './components/Header';
 import UploadPanel from './components/UploadPanel';
-import LayerControls from './components/LayerControls';
-import SliceViewer from './components/SliceViewer';
 import Viewer3D from './components/Viewer3D';
+import SliceViewer from './components/SliceViewer';
 import ChatPanel from './components/ChatPanel';
-import AnomalyOverlay from './components/AnomalyOverlay';
-import {
-  listScans,
-  startReconstruction,
-  getReconstructionStatus,
-  runAnalysis,
-  getAnalysisResults,
-} from './services/api';
+import LayerControls from './components/LayerControls';
+import { getReconstructionStatus, startReconstruction } from './services/api';
 
-export default function App() {
-  // ── Global State ──────────────────────────────────────────
-  const [scans, setScans] = useState([]);
-  const [activeScan, setActiveScan] = useState(null);
-  const [scanStatus, setScanStatus] = useState('idle');
+const App = () => {
+    const [scanId, setScanId] = useState(null);
+    const [status, setStatus] = useState('idle'); // idle, processing, error, ready
+    const [results, setResults] = useState(null);
 
-  // Reconstruction state
-  const [meshUrl, setMeshUrl] = useState(null);
-  const [layerUrls, setLayerUrls] = useState({});
-  const [exportUrls, setExportUrls] = useState({});
-  const [volumeDimensions, setVolumeDimensions] = useState(null);
-  const [useLowPoly, setUseLowPoly] = useState(false);
-  const [pipelineInfo, setPipelineInfo] = useState(null);
+    // Layout configuration
+    const [activeTab, setActiveTab] = useState('visualize');
 
-  // Layer visibility
-  const [layers, setLayers] = useState({
-    primary: { visible: true, opacity: 0.8, color: '#d4d8e0' },
-    bone: { visible: true, opacity: 0.9, color: '#f0ecd8' },
-    soft_tissue: { visible: true, opacity: 0.5, color: '#e6b8a2' },
-    air: { visible: false, opacity: 0.2, color: '#4466cc' },
-    vessel: { visible: true, opacity: 0.7, color: '#cc4444' },
-  });
+    const handleUploadSuccess = (data) => {
+        setScanId(data.scan_id || data.scanId);
+        setStatus('processing');
+        triggerRecon(data.scan_id || data.scanId);
+    };
 
-  // Analysis state
-  const [analysisResults, setAnalysisResults] = useState(null);
-  const [findings, setFindings] = useState([]);
-  const [showHeatmap, setShowHeatmap] = useState(false);
-
-  // Chat state
-  const [chatSessionId, setChatSessionId] = useState(null);
-
-  // ── Load scans on mount ─────────────────────────────────
-  useEffect(() => {
-    loadScans();
-  }, []);
-
-  const loadScans = async () => {
-    try {
-      const data = await listScans();
-      setScans(data.scans || []);
-    } catch (e) {
-      console.error('Failed to load scans:', e);
-    }
-  };
-
-  // ── Scan Selection ────────────────────────────────────────
-  const selectScan = useCallback(async (scan) => {
-    setActiveScan(scan);
-    setChatSessionId(null);
-    setFindings([]);
-    setAnalysisResults(null);
-    setShowHeatmap(false);
-
-    // Check if already reconstructed
-    if (scan.status === 'reconstructed' || scan.status === 'analyzed') {
+    const triggerRecon = async (id) => {
       try {
-        const status = await getReconstructionStatus(scan.id);
-        if (status.mesh_url) {
-          setMeshUrl(status.mesh_url);
-          setLayerUrls(status.layer_urls || {});
-          setVolumeDimensions(status.dimensions);
-          setExportUrls({
-            obj_url: status.obj_url,
-            stl_url: status.stl_url,
-            low_poly_url: status.low_poly_url,
-            low_poly_obj_url: status.low_poly_obj_url,
-            low_poly_stl_url: status.low_poly_stl_url,
-          });
-          setPipelineInfo({
-            pipeline_used: status.pipeline_used,
-            mesh_quality: status.mesh_quality,
-            data_quality: status.data_quality,
-          });
-          setUseLowPoly(false);
-        }
-
-        // Load analysis if available
-        if (scan.status === 'analyzed') {
-          const results = await getAnalysisResults(scan.id);
-          if (results.length > 0) {
-            setAnalysisResults(results[0]);
-            setFindings(results[0].findings || []);
-          }
-        }
+        await startReconstruction(id);
+        pollStatus(id);
       } catch (e) {
-        console.error('Failed to load reconstruction:', e);
+        console.error('Recon failed:', e);
+        setStatus('error');
       }
-    }
-  }, []);
+    };
 
-  // ── Trigger Reconstruction ────────────────────────────────
-  const handleReconstruct = useCallback(async () => {
-    if (!activeScan) return;
-    setScanStatus('processing');
-    try {
-      await startReconstruction(activeScan.id);
-
-      // Poll for completion
+    const pollStatus = (id) => {
       const poll = setInterval(async () => {
         try {
-          const status = await getReconstructionStatus(activeScan.id);
-          if (status.status === 'reconstructed' || status.status === 'analyzed') {
+          const res = await getReconstructionStatus(id);
+          if (res.status === 'reconstructed' || res.status === 'analyzed') {
             clearInterval(poll);
-            setMeshUrl(status.mesh_url);
-            setLayerUrls(status.layer_urls || {});
-            setVolumeDimensions(status.dimensions);
-            setExportUrls({
-              obj_url: status.obj_url,
-              stl_url: status.stl_url,
-              low_poly_url: status.low_poly_url,
-              low_poly_obj_url: status.low_poly_obj_url,
-              low_poly_stl_url: status.low_poly_stl_url,
-            });
-            setPipelineInfo({
-              pipeline_used: status.pipeline_used,
-              mesh_quality: status.mesh_quality,
-              data_quality: status.data_quality,
-            });
-            setUseLowPoly(false);
-            setScanStatus('idle');
-            setActiveScan(prev => ({ ...prev, status: status.status }));
-            loadScans();
-          } else if (status.status === 'failed') {
+            setResults(res);
+            setStatus('ready');
+          } else if (res.status === 'failed') {
             clearInterval(poll);
-            setScanStatus('error');
+            setStatus('error');
           }
         } catch (e) {
-          console.error('Poll error:', e);
+          console.error('Poll status failed:', e);
         }
       }, 2000);
-    } catch (e) {
-      console.error('Reconstruction failed:', e);
-      setScanStatus('error');
-    }
-  }, [activeScan]);
+    };
 
-  // ── Trigger Analysis ──────────────────────────────────────
-  const handleAnalyze = useCallback(async () => {
-    if (!activeScan) return;
-    setScanStatus('processing');
-    try {
-      const result = await runAnalysis(activeScan.id, 'full');
-
-      // Poll for completion
-      const poll = setInterval(async () => {
-        try {
-          const results = await getAnalysisResults(activeScan.id);
-          const latest = results.find(r => r.analysis_id === result.analysis_id);
-          if (latest && latest.status === 'completed') {
-            clearInterval(poll);
-            setAnalysisResults(latest);
-            setFindings(latest.findings || []);
-            setScanStatus('idle');
-            loadScans();
-          } else if (latest && latest.status === 'failed') {
-            clearInterval(poll);
-            setScanStatus('error');
-          }
-        } catch (e) {
-          console.error('Analysis poll error:', e);
+    // --- Premium Styles ---
+    const styles = {
+        container: {
+            width: '100vw', height: '100vh', display: 'flex', flexDirection: 'column',
+            backgroundColor: '#020408', color: '#E0E0E0', 
+            fontFamily: "'Outfit', sans-serif", overflow: 'hidden',
+        },
+        main: { flex: 1, display: 'flex', overflow: 'hidden' },
+        sidebar: {
+            width: '340px', backgroundColor: '#090D15', borderRight: '1px solid #1A212E',
+            padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '24px'
+        },
+        dashboard: {
+            flex: 1, display: 'flex', flexDirection: 'column', padding: '16px', gap: '16px', overflow: 'hidden',
+        },
+        topRow: { flex: 1, display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: '16px', minHeight: 0 },
+        panel: {
+            backgroundColor: 'rgba(13, 17, 23, 0.6)', borderRadius: '20px', 
+            border: '1px solid #1A212E', display: 'flex', flexDirection: 'column', overflow: 'hidden',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.5)', position: 'relative'
+        },
+        label: {
+            fontSize: '11px', fontWeight: 600, color: '#4B5563', letterSpacing: '0.1em', 
+            textTransform: 'uppercase', marginBottom: '8px'
         }
-      }, 3000);
-    } catch (e) {
-      console.error('Analysis failed:', e);
-      setScanStatus('error');
-    }
-  }, [activeScan]);
+    };
 
-  // ── Layer Toggle ──────────────────────────────────────────
-  const toggleLayer = useCallback((layerName) => {
-    setLayers(prev => ({
-      ...prev,
-      [layerName]: { ...prev[layerName], visible: !prev[layerName].visible },
-    }));
-  }, []);
+    return (
+        <div style={styles.container}>
+            <Header status={status} />
+            
+            <div style={styles.main}>
+                <aside style={styles.sidebar}>
+                    {status === 'idle' ? (
+                        <UploadPanel onSuccess={handleUploadSuccess} />
+                    ) : (
+                        <>
+                            <div>
+                                <h4 style={styles.label}>Volumetric Controls</h4>
+                                <LayerControls scanId={scanId} />
+                            </div>
+                            <div style={{ flex: 1, minHeight: 0 }}>
+                                <h4 style={styles.label}>Medical Oracle Analysis</h4>
+                                <ChatPanel scanId={scanId} />
+                            </div>
+                        </>
+                    )}
+                </aside>
 
-  const setLayerOpacity = useCallback((layerName, opacity) => {
-    setLayers(prev => ({
-      ...prev,
-      [layerName]: { ...prev[layerName], opacity },
-    }));
-  }, []);
+                <div style={styles.dashboard}>
+                    <div style={styles.topRow}>
+                        {/* 3D Volumetric Viewport */}
+                        <div style={styles.panel}>
+                            <div style={{ padding: '12px 16px', borderBottom: '1px solid #1A212E', display: 'flex', justifyContent: 'space-between' }}>
+                                <span style={{ fontSize: '13px', fontWeight: 500, color: '#00D1FF' }}>3D Volumetric Scene</span>
+                                <span style={{ fontSize: '11px', color: '#4B5563' }}>High-Fidelity Raycasting</span>
+                            </div>
+                            <div style={{ flex: 1, position: 'relative' }}>
+                                <Viewer3D scanId={scanId} results={results} />
+                                {status === 'processing' && (
+                                    <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(5, 7, 10, 0.8)', zIndex: 10 }}>
+                                        <div style={{ textAlign: 'center' }}>
+                                            <div className="loader"></div>
+                                            <p style={{ marginTop: '20px', fontSize: '12px', color: '#00D1FF', letterSpacing: '0.2em' }}>RECONSTRUCTING VOLUME</p>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
 
-  // ── Upload Complete ───────────────────────────────────────
-  const handleUploadComplete = useCallback((scan) => {
-    loadScans();
-    selectScan(scan);
-  }, [selectScan]);
-
-  return (
-    <div className="app-layout responsive">
-      {/* <Header scanStatus={scanStatus} activeScan={activeScan} /> */}
-
-      <div className="app-main">
-        {/* ── Left Sidebar ──────────────────────────────────── */}
-        <div className="sidebar" >
-          <UploadPanel onUploadComplete={handleUploadComplete} />
-          {/* Scan List */}
-          <div className="sidebar-section">
-            <div className="sidebar-section-title">
-              📁 Scans ({scans.length})
-            </div>
-            <div className="scan-list-container">
-              {scans.map(scan => (
-                <div
-                  key={scan.id}
-                  className={`scan-item ${activeScan?.id === scan.id ? 'active' : ''}`}
-                  onClick={() => selectScan(scan)}
-                >
-                  <div className="scan-icon">
-                    {scan.modality === 'CT' ? '🫁' : scan.modality === 'XR' ? '🦴' : '🧠'}
-                  </div>
-                  <div className="scan-info">
-                    <div className="scan-name">
-                      {scan.body_part || scan.series_description || 'Unknown Scan'}
+                        {/* 2D Independent Slice Intelligence */}
+                        <div style={styles.panel}>
+                            <div style={{ padding: '12px 16px', borderBottom: '1px solid #1A212E' }}>
+                                <span style={{ fontSize: '13px', fontWeight: 500, color: '#A78BFA' }}>Independent 2D Slice Analysis</span>
+                            </div>
+                            <div style={{ flex: 1, overflow: 'hidden' }}>
+                                <SliceViewer scanId={scanId} volumeDimensions={results?.dimensions} />
+                            </div>
+                        </div>
                     </div>
-                    <div className="scan-meta">
-                      {scan.modality || '—'} · {scan.num_slices} slices ·{' '}
-                      <span className={`badge badge-${scan.status === 'analyzed' ? 'success' : scan.status === 'reconstructed' ? 'info' : 'warning'}`}>
-                        {scan.status}
-                      </span>
-                    </div>
-                  </div>
                 </div>
-              ))}
-              {scans.length === 0 && (
-                <div style={{ textAlign: 'center', padding: '16px', color: 'var(--text-muted)', fontSize: 13 }}>
-                  No scans uploaded yet
-                </div>
-              )}
-
-              
-            {/* Layer Controls */}
-            {activeScan && (
-              <div className="sidebar-scrollable">
-                <div className="sidebar-section-title">
-                  📁 Scans ({scans.length})
-                </div>
-
-                {/* <div className="sidebar-scrollable"> */}
-                   <SliceViewer scanId={activeScan?.id} volumeDimensions={volumeDimensions} />
-                    <LayerControls
-                      layers={layers}
-                      layerUrls={layerUrls}
-                      onToggle={toggleLayer}
-                      onOpacityChange={setLayerOpacity}
-                    />
-                {/* </div> */}
-
-               
-              </div>
-            )}
             </div>
-          </div>
+
+            <style>{`
+                .loader {
+                    border: 3px solid rgba(0, 209, 255, 0.1);
+                    border-top: 3px solid #00D1FF;
+                    border-radius: 50%;
+                    width: 40px;
+                    height: 40px;
+                    animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+                    box-shadow: 0 0 20px rgba(0, 209, 255, 0.2);
+                }
+                @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+                ::-webkit-scrollbar { width: 6px; }
+                ::-webkit-scrollbar-thumb { background: #1A212E; border-radius: 10px; }
+            `}</style>
         </div>
+    );
+};
 
-
-        {/* ── Center: 3D Viewer ─────────────────────────────── */}
-        <div className="viewer-area">
-          {activeScan && meshUrl ? (
-            <>
-              <Viewer3D
-                meshUrl={useLowPoly && exportUrls.low_poly_url ? exportUrls.low_poly_url : meshUrl}
-                layerUrls={layerUrls}
-                layers={layers}
-                showHeatmap={showHeatmap}
-                findings={findings}
-              />
-              {showHeatmap && analysisResults?.heatmap_url && (
-                <AnomalyOverlay
-                  findings={findings}
-                  analysisResults={analysisResults}
-                />
-              )}
-            </>
-          ) : (
-            <div className="empty-state">
-              <div className="empty-state-icon">🏥</div>
-              <div className="empty-state-title">
-                {activeScan ? 'Ready to Reconstruct' : 'Upload a DICOM Scan'}
-              </div>
-              <div className="empty-state-text">
-                {activeScan
-                  ? 'Click "Build 3D Model" to generate the interactive volumetric visualization.'
-                  : 'Drag and drop DICOM files or click the upload area to get started.'}
-              </div>
-              {activeScan && activeScan.status === 'uploaded' && (
-                <button className="btn btn-primary" style={{ marginTop: 20 }} onClick={handleReconstruct}>
-                  🔨 Build 3D Model
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Toolbar */}
-          {activeScan && (
-            <div className="viewer-toolbar">
-              {activeScan.status === 'uploaded' && (
-                <button className="btn btn-primary btn-sm" onClick={handleReconstruct}>🔨 Reconstruct</button>
-              )}
-              {(activeScan.status === 'reconstructed' || activeScan.status === 'analyzed') && (
-                <>
-                  {exportUrls.low_poly_url && (
-                    <button
-                      className={`btn btn-sm ${useLowPoly ? 'btn-info' : 'btn-secondary'}`}
-                      onClick={() => setUseLowPoly(!useLowPoly)}
-                    >
-                      {useLowPoly ? '🟩 Low Poly' : '🔲 High Res'}
-                    </button>
-                  )}
-                  {exportUrls.obj_url && (
-                    <button
-                      className="btn btn-sm btn-secondary"
-                      onClick={() => window.open(useLowPoly ? exportUrls.low_poly_obj_url : exportUrls.obj_url, '_blank')}
-                      title="Download OBJ File (Geometry)"
-                    >
-                      ⬇️ OBJ
-                    </button>
-                  )}
-                  {exportUrls.stl_url && (
-                    <button
-                      className="btn btn-sm btn-secondary"
-                      onClick={() => window.open(useLowPoly ? exportUrls.low_poly_stl_url : exportUrls.stl_url, '_blank')}
-                      title="Download STL File (3D Printing)"
-                    >
-                      ⬇️ STL
-                    </button>
-                  )}
-                  <button className="btn btn-primary btn-sm" onClick={handleAnalyze}>🔬 Analyze</button>
-                  <button
-                    className={`btn btn-sm ${showHeatmap ? 'btn-danger' : 'btn-secondary'}`}
-                    onClick={() => setShowHeatmap(!showHeatmap)}
-                    disabled={!analysisResults}
-                  >
-                    🌡️ {showHeatmap ? 'Hide' : 'Show'} Heatmap
-                  </button>
-                  {analysisResults?.report_pdf_url && (
-                    <button
-                      className="btn btn-sm btn-success"
-                      onClick={() => window.open(analysisResults.report_pdf_url, '_blank')}
-                      title="Download Explainable Medical Report (PDF)"
-                    >
-                      📄 PDF Report
-                    </button>
-                  )}
-                </>
-              )}
-              {scanStatus === 'processing' && (
-                <div className="status-indicator">
-                  <div className="spinner"></div>
-                  <span>Processing...</span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* ── Right Panel: Chat ─────────────────────────────── */}
-        <div className="right-panel">
-          <ChatPanel
-            scanId={activeScan?.id}
-            sessionId={chatSessionId}
-            onSessionChange={setChatSessionId}
-            findings={findings}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
+export default App;

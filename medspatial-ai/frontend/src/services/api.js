@@ -63,11 +63,16 @@ export function getMeshUrl(scanId, layer = 'primary') {
   return `/api/reconstruction/mesh/${scanId}/${layer}`;
 }
 
-export async function getSlice(scanId, axis = 'axial', index = 0) {
+export function getVolumeUrl(scanId, type = 'density') {
+  return `/api/reconstruction/volume/${scanId}/${type}`;
+}
+
+export async function getSlice(scanId, axis = 'axial', index = 0, colorize = true, showAnomaly = false) {
   const response = await api.post('/reconstruction/slice', {
     scan_id: scanId,
     axis,
     index,
+    show_anomaly: showAnomaly,
   });
   return response.data;
 }

@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import Scan, ScanStatus, Volume
+from app.models import Scan, ScanStatus, Volume, Analysis
 from app.models.database import get_db
 from app.schemas import (
     ReconstructionRequest, ReconstructionResponse, PhaseInfo,
@@ -99,7 +99,22 @@ async def _run_reconstruction(
             )
             db.add(vol)
 
-            if pipeline_result.success:
+            # 4. Save Analysis record if findings exist
+            if pipeline_result.data_quality and "findings" in pipeline_result.data_quality:
+                findings_data = pipeline_result.data_quality["findings"]
+                analysis = Analysis(
+                    id=str(uuid.uuid4()),
+                    scan_id=scan_id,
+                    analysis_type="anomaly",
+                    status="completed",
+                    heatmap_path=findings_data.get("anomaly_map_path"),
+                    findings={"anomalies": findings_data.get("active_findings", [])},
+                    summary=f"Detected {len(findings_data.get('active_findings', []))} potential anomalies.",
+                    confidence=max([f["confidence"] for f in findings_data.get("active_findings", [])]) if findings_data.get("active_findings") else 0.0
+                )
+                db.add(analysis)
+                scan.status = ScanStatus.ANALYZED
+            elif pipeline_result.success:
                 scan.status = ScanStatus.RECONSTRUCTED
             else:
                 scan.status = ScanStatus.FAILED
@@ -221,11 +236,7 @@ async def get_mesh_file(
 
 @router.post("/slice", response_model=SliceResponse)
 async def get_slice(req: SliceRequest, db: AsyncSession = Depends(get_db)):
-    """Get a 2D slice from the reconstructed volume."""
-    result = await db.execute(select(Volume).where(Volume.scan_id == req.scan_id))
-    volume = result.scalar_one_or_none()
-    if not volume:
-        raise HTTPException(status_code=404, detail="Volume not reconstructed yet.")
-
-    slice_data = recon_svc.extract_slice(volume.volume_path, req.axis, req.index)
+    """Get a 2D slice with optional colorization from the reconstructed volume."""
+    # Note: Service now takes scan_id directly and finds the volumes
+    slice_data = recon_svc.extract_slice(req.scan_id, req.axis, req.index, colorize=True, show_anomaly=req.show_anomaly)
     return slice_data

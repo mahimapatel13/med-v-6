@@ -35,6 +35,21 @@ from app.core.mesh_processor import (
 )
 from app.core.volume_processor import VolumeProcessor
 from app.ai.layer_dissector import LayerDissector
+from app.ai.anomaly_graph import create_anomaly_graph
+
+# ---------------------------------------------------------------------------
+#  Atlas configuration
+# ---------------------------------------------------------------------------
+
+ATLAS_PATH = Path(settings.DATA_DIR) / "atlas_chest_128.npz"
+
+@dataclass
+class AtlasData:
+    """Loaded anatomical atlas."""
+    labels: np.ndarray
+    probabilities: np.ndarray
+    volume_hu: np.ndarray
+    metadata: dict = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +168,32 @@ class TransformationPipeline:
         self.vol_proc = VolumeProcessor()
         self.mesh_gen = MeshGenerator()
         self.layer_dissector = LayerDissector()
+        self._atlas: Optional[AtlasData] = None
+        self._anomaly_graph = None # Lazy load
+
+    def _load_atlas(self) -> AtlasData:
+        """Lazy load the anatomical atlas."""
+        if self._atlas is not None:
+            return self._atlas
+        
+        if not ATLAS_PATH.exists():
+            logger.warning(f"Atlas not found at {ATLAS_PATH}. Generating on the fly...")
+            from app.atlas.generate_atlas import generate_atlas
+            atlas_dict = generate_atlas(size=128)
+            self._atlas = AtlasData(
+                labels=atlas_dict["labels"],
+                probabilities=atlas_dict["probabilities"],
+                volume_hu=atlas_dict["volume_hu"],
+                metadata=atlas_dict["metadata"]
+            )
+        else:
+            data = np.load(ATLAS_PATH, allow_pickle=True)
+            self._atlas = AtlasData(
+                labels=data["labels"],
+                probabilities=data["probabilities"],
+                volume_hu=data["volume_hu"]
+            )
+        return self._atlas
 
     # ===================================================================
     #  SYNTHETIC DATA GENERATION
@@ -302,6 +343,13 @@ class TransformationPipeline:
             result.error = f"Expected 3D volume, got shape {volume.shape}"
             return self._fallback(volume, voxel_spacing, scan_id, output_dir, result)
 
+        # ── 2D to 3D Lifting (Expansion) ───────────────────────
+        if volume.shape[0] == 1:
+            logger.info("Single slice detected. Performing Atlas-guided 2D-to-3D expansion.")
+            volume = self._expand_2d_to_3d(volume[0], voxel_spacing)
+            # Update spacing for the expanded volume
+            voxel_spacing[0] = 1.0 # default thickness for atlas
+
         # ── Phase 1 ───────────────────────────────────────────
         try:
             t0 = time.perf_counter()
@@ -355,8 +403,27 @@ class TransformationPipeline:
             logger.warning("Phase 3 failed but full-res mesh is available")
 
         result.success = True
+        
+        # ── Volumetric Export ─────────────────────────────────
+        vol_data = self._save_volumetric_data(processed_volume, result.segmentation_masks, scan_id, output_dir)
+        result.details["density_path"] = vol_data["density_path"]
+        result.details["label_path"] = vol_data["label_path"]
+
         total = sum(p.duration_sec for p in result.phases)
-        logger.info(f"Pipeline complete: {total:.1f}s total, {len(result.meshes)} meshes")
+        logger.info(f"Pipeline core complete: {total:.1f}s")
+
+        # ── Phase 4: Anomaly Detection (AI) ───────────────────
+        try:
+            t0 = time.perf_counter()
+            findings = self._phase4_detect_anomalies(processed_volume, result.segmentation_masks, scan_id, output_dir)
+            dt = time.perf_counter() - t0
+            result.phases.append(PhaseResult(phase=4, success=True, duration_sec=dt))
+            result.data_quality["findings"] = findings
+            logger.info(f"Phase 4 (Anomaly Detection) completed in {dt:.1f}s")
+        except Exception as exc:
+            logger.error(f"Phase 4 failed: {exc}")
+            result.phases.append(PhaseResult(phase=4, success=False, error=str(exc)))
+
         return result
 
     # ===================================================================
@@ -734,74 +801,102 @@ class TransformationPipeline:
 
         return verts.astype(np.float32), faces.astype(np.int32), normals.astype(np.float32)
 
+    def _phase4_detect_anomalies(
+        self,
+        volume: np.ndarray,
+        seg_masks: dict[str, np.ndarray],
+        scan_id: str,
+        output_dir: str
+    ) -> dict:
+        """
+        Phase 4: Run the AnomalyGraph (GAAT) to detect diseases.
+        """
+        if self._anomaly_graph is None:
+            self._anomaly_graph = create_anomaly_graph().to("cpu").eval()
+        
+        # Prepare inputs: volume normalized to [0, 1]
+        vol_min, vol_max = volume.min(), volume.max()
+        vol_norm = (volume - vol_min) / (vol_max - vol_min + 1e-8)
+        
+        # Rescale to 128^3 for the model if needed
+        if vol_norm.shape != (128, 128, 128):
+            from scipy.ndimage import zoom
+            z = [128/s for s in vol_norm.shape]
+            vol_model = zoom(vol_norm, z, order=1)
+        else:
+            vol_model = vol_norm
+            
+        vol_tensor = torch.from_numpy(vol_model).float().unsqueeze(0).unsqueeze(0) # (1, 1, 128, 128, 128)
+        
+        with torch.no_grad():
+            out = self._anomaly_graph(vol_tensor)
+            
+        # Extract findings
+        probs = out["disease_probs"][0].cpu().numpy()
+        labels = out["disease_labels"]
+        
+        active_findings = []
+        for i, prob in enumerate(probs):
+            if prob > 0.4: # Threshold for detection
+                active_findings.append({
+                    "label": labels[i],
+                    "confidence": float(prob),
+                    "severity": "mild" if prob < 0.6 else ("moderate" if prob < 0.8 else "severe")
+                })
+        
+        # Save anomaly map
+        anomaly_map = out["anomaly_map_3d"][0].cpu().numpy()
+        map_path = Path(output_dir) / f"{scan_id}_anomaly_map.npy"
+        np.save(map_path, anomaly_map)
+        
+        return {
+            "active_findings": active_findings,
+            "anomaly_map_path": str(map_path)
+        }
+
     # ===================================================================
     #  LEGACY FALLBACK
     # ===================================================================
 
-    def _fallback(
-        self,
-        volume: np.ndarray,
-        voxel_spacing: np.ndarray,
-        scan_id: str,
-        output_dir: str,
-        result: PipelineResult,
-    ) -> PipelineResult:
-        """
-        Fall back to the legacy marching-cubes-only pipeline.
-        This ensures the user always gets a 3D model even if the
-        new pipeline encounters an error.
-        """
+    def _fallback(self, volume: np.ndarray, voxel_spacing: np.ndarray, scan_id: str, output_dir: str, result: PipelineResult) -> PipelineResult:
         logger.warning("Falling back to legacy reconstruction pipeline")
         result.pipeline_used = "legacy"
-
         try:
-            out = Path(output_dir)
-            out.mkdir(parents=True, exist_ok=True)
-            vol = volume.astype(np.float32)
-
-            # Clip and denoise
-            vol = np.clip(vol, -1024, 3071)
+            out, vol = Path(output_dir), np.clip(volume.astype(np.float32), -1024, 3071)
             vol = ndimage.gaussian_filter(vol, sigma=0.5)
-
-            # Downsample
             if max(vol.shape) > 256:
-                zoom = [256 / s for s in vol.shape]
-                vol = ndimage.zoom(vol, zoom, order=1)
-                spacing = voxel_spacing / np.array(zoom)
-            else:
-                spacing = voxel_spacing.copy()
-
+                z = [256/s for s in vol.shape]
+                vol, spacing = ndimage.zoom(vol, z, order=1), voxel_spacing/np.array(z)
+            else: spacing = voxel_spacing.copy()
             vol = ndimage.gaussian_filter(vol, sigma=1.0)
-
-            # Marching cubes with auto threshold
-            try:
-                iso = 300.0
-                verts, faces, normals, _ = measure.marching_cubes(
-                    vol, level=iso, step_size=2, allow_degenerate=False,
-                )
-            except ValueError:
-                iso = float(np.percentile(vol, 75))
-                verts, faces, normals, _ = measure.marching_cubes(
-                    vol, level=iso, step_size=2, allow_degenerate=False,
-                )
-
-            verts = verts * spacing
-            center = (verts.max(axis=0) + verts.min(axis=0)) / 2
-            verts -= center
-            max_ext = np.abs(verts).max()
-            if max_ext > 0:
-                verts = verts / max_ext * 100.0
-
-            glb_path = str(out / f"{scan_id}.glb")
-            self.mesh_gen.save_glb(verts, faces, normals, glb_path)
-            result.primary_mesh_path = glb_path
-
-            result.success = True
-            logger.info(f"Legacy fallback succeeded: {len(verts)} verts, {len(faces)} faces")
-
-        except Exception as exc:
-            logger.error(f"Legacy fallback also failed: {exc}")
-            result.error = f"Both new and legacy pipelines failed: {exc}"
-            result.success = False
-
+            try: v, f, n, _ = measure.marching_cubes(vol, level=300.0, step_size=2, allow_degenerate=False)
+            except ValueError: v, f, n, _ = measure.marching_cubes(vol, level=float(np.percentile(vol, 75)), step_size=2, allow_degenerate=False)
+            v = v * spacing
+            v, f, n = postprocess_mesh((v - (v.max(axis=0)+v.min(axis=0))/2)*(100.0/np.abs(v-(v.max(axis=0)+v.min(axis=0))/2).max()), f, n)
+            glb_p = str(out / f"{scan_id}.glb")
+            self.mesh_gen.save_glb(v, f, n, glb_p)
+            result.primary_mesh_path, result.success = glb_p, True
+        except Exception as e:
+            logger.error(f"Fallback failed: {e}")
+            result.error, result.success = str(e), False
         return result
+
+    def _save_volumetric_data(self, volume: np.ndarray, masks: dict, scan_id: str, output_dir: str) -> dict:
+        out = Path(output_dir)
+        vp, lp = out / f"{scan_id}_density.npy", out / f"{scan_id}_labels.npy"
+        np.save(vp, volume.astype(np.float32))
+        lbls = np.zeros(volume.shape, dtype=np.uint8)
+        for t, v in {"skin": 1, "muscle": 2, "bone": 3, "lung_fat": 5}.items():
+            if t in masks: lbls[masks[t] > 0.5] = v
+        np.save(lp, lbls)
+        return {"density_path": str(vp), "label_path": str(lp)}
+
+    def _expand_2d_to_3d(self, s2d: np.ndarray, vs: np.ndarray) -> np.ndarray:
+        atl = self._load_atlas()
+        av, ts = atl.volume_hu, (128, s2d.shape[0], s2d.shape[1])
+        ra = ndimage.zoom(av, (ts[0]/av.shape[0], ts[1]/av.shape[1], ts[2]/av.shape[2]), order=1)
+        ex, mz = np.zeros(ts, dtype=np.float32), ts[0] // 2
+        for z in range(ts[0]):
+            w = np.exp(-0.5 * ((z - mz) / 25.0)**2)
+            ex[z] = ra[z] * 0.4 + s2d * 0.6 * w
+        return ex

@@ -89,6 +89,7 @@ class SliceRequest(BaseModel):
     scan_id: str
     axis: str = Field("axial", pattern="^(axial|coronal|sagittal)$")
     index: int = 0
+    show_anomaly: bool = False
 
 
 class SliceResponse(BaseModel):

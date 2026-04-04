@@ -108,44 +108,86 @@ class ReconstructionService:
             smooth_iterations=smooth_iterations,
         )
 
-    def extract_slice(self, volume_path: str, axis: str, index: int) -> SliceResponse:
+    def extract_slice(self, scan_id: str, axis: str, index: int, colorize: bool = True, show_anomaly: bool = False) -> SliceResponse:
         """
-        Extract a 2D slice from the volume and return as base64-encoded PNG.
+        Extract a 2D slice from the density volume and optionally its colorized labels and anomaly heatmap.
         """
-        volume = np.load(volume_path)
+        # Paths are typically in settings.MESH_DIR based on transformation_pipeline export
+        density_path = Path(settings.MESH_DIR) / f"{scan_id}_density.npy"
+        label_path = Path(settings.MESH_DIR) / f"{scan_id}_labels.npy"
+        anomaly_path = Path(settings.MESH_DIR) / f"{scan_id}_anomaly_map.npy"
+
+        if not density_path.exists():
+            # Fallback to upload_path volume if density.npy doesn't exist
+            density_path = Path(settings.VOLUME_DIR) / f"{scan_id}.npy"
+
+        volume = np.load(density_path)
+        labels = np.load(label_path) if label_path.exists() and colorize else None
+        anomalies = np.load(anomaly_path) if anomaly_path.exists() and show_anomaly else None
 
         axis_map = {"axial": 0, "coronal": 1, "sagittal": 2}
         axis_idx = axis_map.get(axis, 0)
         total_slices = volume.shape[axis_idx]
-
         index = max(0, min(index, total_slices - 1))
 
         if axis_idx == 0:
             slice_2d = volume[index, :, :]
+            label_2d = labels[index, :, :] if labels is not None else None
+            anomaly_2d = anomalies[index, :, :] if anomalies is not None else None
         elif axis_idx == 1:
             slice_2d = volume[:, index, :]
+            label_2d = labels[:, index, :] if labels is not None else None
+            anomaly_2d = anomalies[:, index, :] if anomalies is not None else None
         else:
             slice_2d = volume[:, :, index]
+            label_2d = labels[:, :, index] if labels is not None else None
+            anomaly_2d = anomalies[:, :, index] if anomalies is not None else None
 
-        # Apply windowing for display
-        window_center = 40.0
-        window_width = 400.0
-        img = self.volume_proc.apply_window(slice_2d, window_center, window_width)
+        # 1. Grayscale windowed image
+        img = self.volume_proc.apply_window(slice_2d, 40.0, 400.0)
+        img_norm = ((img - img.min()) / (img.max() - img.min() + 1e-8) * 255).astype(np.uint8)
+        
+        # 2. Colorization (if labels available)
+        if label_2d is not None or anomaly_2d is not None:
+            # Simple color map: 1=Skin(Orange), 2=Muscle(Red), 3=Bone(White), 5=Lungs(Blue)
+            color_map = {
+                1: [255, 165, 0],   # Skin
+                2: [200, 50, 50],   # Muscle
+                3: [255, 255, 255], # Bone
+                5: [100, 150, 255], # Lungs
+            }
+            colored = np.stack([img_norm]*3, axis=-1).astype(np.float32)
+            
+            if label_2d is not None:
+                for val, color in color_map.items():
+                    mask = (label_2d == val)
+                    colored[mask] = colored[mask] * 0.4 + np.array(color) * 0.6
+                    
+            if anomaly_2d is not None:
+                # Add heatmap overlay (Red/Yellow)
+                # Normalize anomaly_2d to [0, 1] if not already
+                a_max = anomaly_2d.max()
+                if a_max > 0:
+                    a_norm = anomaly_2d / a_max
+                    heatmap = np.zeros_like(colored)
+                    heatmap[..., 0] = 255 * a_norm  # Red channel
+                    heatmap[..., 1] = 255 * (a_norm ** 2) # Yellow components
+                    
+                    # Alpha-blend based on anomaly intensity
+                    alpha = (a_norm * 0.7).reshape(a_norm.shape[0], a_norm.shape[1], 1)
+                    colored = colored * (1.0 - alpha) + heatmap * alpha
 
-        # Convert to 8-bit image
-        img_normalized = ((img - img.min()) / (img.max() - img.min() + 1e-8) * 255).astype(np.uint8)
-        pil_image = Image.fromarray(img_normalized, mode="L")
+            pil_image = Image.fromarray(colored.astype(np.uint8), mode="RGB")
+        else:
+            pil_image = Image.fromarray(img_norm, mode="L")
 
-        # Encode as PNG base64
         buf = io.BytesIO()
         pil_image.save(buf, format="PNG")
-        img_base64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+        img_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
         return SliceResponse(
-            image_data=img_base64,
+            image_data=img_b64,
             axis=axis,
             index=index,
-            total_slices=total_slices,
-            window_center=window_center,
-            window_width=window_width,
+            total_slices=total_slices
         )

@@ -126,9 +126,18 @@ class ChatService:
         for pathology_name, info in MEDICAL_KNOWLEDGE["pathology"].items():
             name_variants = [pathology_name, pathology_name.replace("_", " ")]
             if any(v in question for v in name_variants):
+                # Search analysis context for this pathology
+                status_text = "Not specifically detected in the current scan."
+                if analysis_context:
+                    for a in analysis_context:
+                        findings = a.get("findings", {}).get("anomalies", [])
+                        if any(v in f.get("label", "").lower() for v in name_variants for f in findings):
+                            status_text = "DETECTED in this scan. Review the highlighted anomaly map."
+
                 answer = (
-                    f"**{pathology_name.replace('_', ' ').title()}**: {info['description']}. "
-                    f"**Clinical significance**: {info['significance']}. "
+                    f"**{pathology_name.replace('_', ' ').title()}**: {info['description']}. \n"
+                    f"**Scan Connectivity**: {status_text}\n"
+                    f"**Clinical significance**: {info['significance']}. \n"
                     f"**HU characteristics**: {info['hu_characteristics']}."
                 )
                 return {
@@ -136,7 +145,7 @@ class ChatService:
                     "referenced_slices": None,
                     "referenced_regions": None,
                     "findings_mentioned": None,
-                    "context_summary": f"Answered pathology query about {pathology_name}",
+                    "context_summary": f"Grounded pathology query about {pathology_name}",
                 }
 
         return None
