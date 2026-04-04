@@ -84,6 +84,30 @@ class ReconstructionService:
             smooth_iterations=smooth_iterations,
         )
 
+    def run_synthetic_pipeline(
+        self,
+        shape: tuple[int, int, int],
+        tissue_type: str,
+        scan_id: str,
+        output_dir: str,
+        voxel_spacing: np.ndarray = np.array([1.0, 1.0, 1.0]),
+        decimate_ratio: float = 0.5,
+        smooth_iterations: int = 10,
+    ) -> PipelineResult:
+        """
+        Generate synthetic volume and run the full 3-phase pipeline.
+        Useful for testing, demonstration, or synthetic data generation.
+        """
+        return self.pipeline.run_synthetic_pipeline(
+            shape=shape,
+            tissue_type=tissue_type,
+            scan_id=scan_id,
+            output_dir=output_dir,
+            voxel_spacing=voxel_spacing,
+            decimate_ratio=decimate_ratio,
+            smooth_iterations=smooth_iterations,
+        )
+
     def extract_slice(self, volume_path: str, axis: str, index: int) -> SliceResponse:
         """
         Extract a 2D slice from the volume and return as base64-encoded PNG.

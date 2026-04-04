@@ -75,11 +75,7 @@ async def _run_reconstruction(
                 scan_id=scan_id,
                 volume_path=str(volume_path),
                 mesh_path=pipeline_result.primary_mesh_path,
-                obj_mesh_path=pipeline_result.obj_mesh_path,
-                stl_mesh_path=pipeline_result.stl_mesh_path,
                 low_poly_mesh_path=pipeline_result.low_poly_mesh_path,
-                low_poly_obj_path=pipeline_result.low_poly_obj_path,
-                low_poly_stl_path=pipeline_result.low_poly_stl_path,
                 dimensions={
                     "x": int(volume_array.shape[0]),
                     "y": int(volume_array.shape[1]),
@@ -100,7 +96,6 @@ async def _run_reconstruction(
                 air_mesh_path=pipeline_result.layer_mesh_paths.get("air"),
                 vessel_mesh_path=pipeline_result.layer_mesh_paths.get("vessel"),
                 lung_fat_mesh_path=pipeline_result.layer_mesh_paths.get("lung_fat"),
-                layer_obj_paths=pipeline_result.layer_obj_paths if pipeline_result.layer_obj_paths else None,
             )
             db.add(vol)
 
@@ -164,10 +159,8 @@ async def get_reconstruction_status(scan_id: str, db: AsyncSession = Depends(get
     volume = result.scalar_one_or_none()
 
     layer_urls = None
-    layer_obj_urls = None
     if volume:
         layer_urls = {}
-        layer_obj_urls = {}
         for layer_name, path_attr in [
             ("bone", volume.bone_mesh_path),
             ("soft_tissue", volume.soft_tissue_mesh_path),
@@ -177,7 +170,6 @@ async def get_reconstruction_status(scan_id: str, db: AsyncSession = Depends(get
         ]:
             if path_attr:
                 layer_urls[layer_name] = f"/api/reconstruction/mesh/{scan_id}/{layer_name}"
-                layer_obj_urls[layer_name] = f"/api/reconstruction/mesh/{scan_id}/{layer_name}?format=obj"
 
     return ReconstructionResponse(
         scan_id=scan_id,
@@ -185,13 +177,8 @@ async def get_reconstruction_status(scan_id: str, db: AsyncSession = Depends(get
         status=scan.status.value,
         pipeline_used=volume.pipeline_used if volume else None,
         mesh_url=f"/api/reconstruction/mesh/{scan_id}/primary" if volume and volume.mesh_path else None,
-        obj_url=f"/api/reconstruction/mesh/{scan_id}/primary?format=obj" if volume and volume.obj_mesh_path else None,
-        stl_url=f"/api/reconstruction/mesh/{scan_id}/primary?format=stl" if volume and volume.stl_mesh_path else None,
         low_poly_url=f"/api/reconstruction/mesh/{scan_id}/low_poly" if volume and volume.low_poly_mesh_path else None,
-        low_poly_obj_url=f"/api/reconstruction/mesh/{scan_id}/low_poly?format=obj" if volume and volume.low_poly_obj_path else None,
-        low_poly_stl_url=f"/api/reconstruction/mesh/{scan_id}/low_poly?format=stl" if volume and volume.low_poly_stl_path else None,
         layer_urls=layer_urls if layer_urls else None,
-        layer_obj_urls=layer_obj_urls if layer_obj_urls else None,
         dimensions=volume.dimensions if volume else None,
         mesh_quality=volume.mesh_quality if volume else None,
         data_quality=volume.data_quality if volume else None,
@@ -201,58 +188,34 @@ async def get_reconstruction_status(scan_id: str, db: AsyncSession = Depends(get
 @router.get("/mesh/{scan_id}/{layer}")
 async def get_mesh_file(
     scan_id: str, layer: str,
-    format: str = "glb",
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Serve a generated mesh file.
-
-    Query params:
-        format: "glb" (default), "obj", or "stl"
+    Serve a generated GLB mesh file.
     """
     result = await db.execute(select(Volume).where(Volume.scan_id == scan_id))
     volume = result.scalar_one_or_none()
     if not volume:
         raise HTTPException(status_code=404, detail="Volume not found.")
 
-    # Build path map based on format
-    if format == "obj":
-        path_map = {
-            "primary": volume.obj_mesh_path,
-            "low_poly": volume.low_poly_obj_path,
-        }
-        # Add layer OBJ paths
-        if volume.layer_obj_paths:
-            path_map.update(volume.layer_obj_paths)
-        media_type = "text/plain"
-        ext = "obj"
-    elif format == "stl":
-        path_map = {
-            "primary": volume.stl_mesh_path,
-            "low_poly": volume.low_poly_stl_path,
-        }
-        media_type = "application/octet-stream"
-        ext = "stl"
-    else:
-        path_map = {
-            "primary": volume.mesh_path,
-            "low_poly": volume.low_poly_mesh_path,
-            "bone": volume.bone_mesh_path,
-            "soft_tissue": volume.soft_tissue_mesh_path,
-            "air": volume.air_mesh_path,
-            "vessel": volume.vessel_mesh_path,
-            "lung_fat": volume.lung_fat_mesh_path,
-        }
-        media_type = "model/gltf-binary"
-        ext = "glb"
+    # Build path map for GLB files
+    path_map = {
+        "primary": volume.mesh_path,
+        "low_poly": volume.low_poly_mesh_path,
+        "bone": volume.bone_mesh_path,
+        "soft_tissue": volume.soft_tissue_mesh_path,
+        "air": volume.air_mesh_path,
+        "vessel": volume.vessel_mesh_path,
+        "lung_fat": volume.lung_fat_mesh_path,
+    }
 
     mesh_path = path_map.get(layer)
     if not mesh_path or not Path(mesh_path).exists():
-        raise HTTPException(status_code=404, detail=f"Mesh '{layer}' ({format}) not found.")
+        raise HTTPException(status_code=404, detail=f"Mesh '{layer}' not found.")
 
     return FileResponse(
-        mesh_path, media_type=media_type,
-        filename=f"{scan_id}_{layer}.{ext}",
+        mesh_path, media_type="model/gltf-binary",
+        filename=f"{scan_id}_{layer}.glb",
     )
 
 

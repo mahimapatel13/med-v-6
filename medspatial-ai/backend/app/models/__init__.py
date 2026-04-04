@@ -86,11 +86,7 @@ class Volume(Base):
 
     volume_path: str = Column(String(1024), nullable=False)  # .npy file
     mesh_path: Optional[str] = Column(String(1024), nullable=True)  # .glb file
-    obj_mesh_path: Optional[str] = Column(String(1024), nullable=True)  # .obj file
-    stl_mesh_path: Optional[str] = Column(String(1024), nullable=True)  # .stl file
     low_poly_mesh_path: Optional[str] = Column(String(1024), nullable=True)  # low-poly .glb
-    low_poly_obj_path: Optional[str] = Column(String(1024), nullable=True)
-    low_poly_stl_path: Optional[str] = Column(String(1024), nullable=True)
     dimensions: Optional[dict] = Column(JSON, nullable=True)  # {"x":N, "y":N, "z":N}
     voxel_spacing: Optional[dict] = Column(JSON, nullable=True)
 
@@ -100,9 +96,6 @@ class Volume(Base):
     air_mesh_path: Optional[str] = Column(String(1024), nullable=True)
     vessel_mesh_path: Optional[str] = Column(String(1024), nullable=True)
     lung_fat_mesh_path: Optional[str] = Column(String(1024), nullable=True)
-
-    # Layer meshes (OBJ)
-    layer_obj_paths: Optional[dict] = Column(JSON, nullable=True)
 
     hu_min: Optional[float] = Column(Float, nullable=True)
     hu_max: Optional[float] = Column(Float, nullable=True)

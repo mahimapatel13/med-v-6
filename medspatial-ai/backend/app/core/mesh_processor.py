@@ -211,39 +211,37 @@ def find_boundary_vertices(faces: np.ndarray, n_verts: int) -> np.ndarray:
 #  Mesh decimation (via trimesh)
 # ---------------------------------------------------------------------------
 
-def decimate_mesh(
-    vertices: np.ndarray,
-    faces: np.ndarray,
-    target_ratio: float = 0.5,
-    target_faces: Optional[int] = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Reduce face count using quadric error metric decimation.
+def decimate_mesh(vertices, faces, target_ratio=0.5, target_faces=None):
+    import trimesh
+    import traceback
 
-    Uses trimesh (already in deps) for robust decimation.
-
-    Args:
-        target_ratio: fraction of faces to keep (0.5 = half)
-        target_faces: absolute target face count (overrides ratio)
-    """
     try:
-        import trimesh
+        assert vertices.shape[1] == 3
+        assert faces.shape[1] == 3
 
         mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
-        n_target = target_faces or int(len(faces) * target_ratio)
-        n_target = max(n_target, 4)  # at least a tetrahedron
+
+        # Clean mesh
+        mesh.remove_degenerate_faces()
+        mesh.remove_duplicate_faces()
+        mesh.remove_unreferenced_vertices()
+
+        if len(mesh.faces) < 50:
+            raise ValueError("Mesh too small")
+
+        n_target = target_faces or int(len(mesh.faces) * target_ratio)
+        n_target = max(n_target, 50)
 
         decimated = mesh.simplify_quadric_decimation(n_target)
-        logger.info(
-            f"Decimated mesh: {len(faces)} → {len(decimated.faces)} faces "
-            f"({len(decimated.faces)/len(faces)*100:.0f}%)"
-        )
-        return np.asarray(decimated.vertices, dtype=np.float32), \
-               np.asarray(decimated.faces, dtype=np.int32)
-    except Exception as exc:
-        logger.warning(f"Decimation failed ({exc}), returning original mesh")
-        return vertices, faces
 
+        return (
+            np.asarray(decimated.vertices, dtype=np.float32),
+            np.asarray(decimated.faces, dtype=np.int32),
+        )
+
+    except Exception:
+        traceback.print_exc()
+        raise
 
 # ---------------------------------------------------------------------------
 #  Mesh quality validation

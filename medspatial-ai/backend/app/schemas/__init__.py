@@ -77,13 +77,8 @@ class ReconstructionResponse(BaseModel):
     pipeline_used: Optional[str] = None  # "new" | "legacy"
     phases: Optional[list[PhaseInfo]] = None
     mesh_url: Optional[str] = None
-    obj_url: Optional[str] = None
-    stl_url: Optional[str] = None
     low_poly_url: Optional[str] = None
-    low_poly_obj_url: Optional[str] = None
-    low_poly_stl_url: Optional[str] = None
     layer_urls: Optional[dict[str, str]] = None
-    layer_obj_urls: Optional[dict[str, str]] = None
     dimensions: Optional[dict[str, int]] = None
     mesh_quality: Optional[dict] = None
     low_poly_quality: Optional[dict] = None

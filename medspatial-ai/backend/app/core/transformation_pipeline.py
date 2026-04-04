@@ -31,11 +31,10 @@ from app.core.mesh_processor import (
     decimate_mesh,
     postprocess_mesh,
     recompute_normals,
-    save_obj,
-    save_stl,
     validate_mesh,
 )
 from app.core.volume_processor import VolumeProcessor
+from app.ai.layer_dissector import LayerDissector
 
 
 # ---------------------------------------------------------------------------
@@ -75,14 +74,9 @@ class PipelineResult:
     # Phase 2 outputs
     meshes: dict[str, MeshResult] = field(default_factory=dict)
     primary_mesh_path: Optional[str] = None
-    obj_mesh_path: Optional[str] = None
-    stl_mesh_path: Optional[str] = None
     layer_mesh_paths: dict[str, str] = field(default_factory=dict)
-    layer_obj_paths: dict[str, str] = field(default_factory=dict)
     # Phase 3 outputs
     low_poly_mesh_path: Optional[str] = None
-    low_poly_obj_path: Optional[str] = None
-    low_poly_stl_path: Optional[str] = None
     mesh_quality: Optional[dict] = None
     low_poly_quality: Optional[dict] = None
     # Error info
@@ -158,6 +152,107 @@ class TransformationPipeline:
     def __init__(self) -> None:
         self.vol_proc = VolumeProcessor()
         self.mesh_gen = MeshGenerator()
+        self.layer_dissector = LayerDissector()
+
+    # ===================================================================
+    #  SYNTHETIC DATA GENERATION
+    # ===================================================================
+
+    def generate_synthetic_volume(
+        self, 
+        shape: tuple[int, int, int], 
+        tissue_type: str = "chest",
+        voxel_spacing: np.ndarray = np.array([1.0, 1.0, 1.0])
+    ) -> tuple[np.ndarray, dict[str, dict]]:
+        """
+        Generate a synthetic 3D medical volume using the layer dissector.
+        Useful for testing, demonstration, or synthetic data generation.
+
+        Args:
+            shape: (D, H, W) volume dimensions
+            tissue_type: Type of anatomy to generate ('chest', 'head', 'abdomen')
+            voxel_spacing: Voxel spacing in mm [z, y, x]
+
+        Returns:
+            tuple: (synthetic_volume, layer_decomposition)
+        """
+        logger.info(f"Generating synthetic {tissue_type} volume with shape {shape}")
+        
+        # Generate synthetic layer decomposition (this creates and decomposes a synthetic volume)
+        layer_data = self.layer_dissector.decompose_without_images(shape, tissue_type, "ct_chest")
+        
+        # Create synthetic volume from layer data using predefined HU values
+        volume = np.zeros(shape, dtype=np.float32)
+        
+        # Map layer data back to HU values based on tissue type
+        tissue_hu_map = {
+            "air": -1000,
+            "lung": -700,
+            "fat": -50,
+            "soft_tissue": 40,
+            "blood_muscle": 45,
+            "bone": 800,
+            "contrast": 3000,
+            "hyperdense": 5000,
+        }
+        
+        for layer_name, layer_info in layer_data.items():
+            mask = layer_info["mask"]
+            hu_value = tissue_hu_map.get(layer_name, 0)
+            volume[mask > 0.5] = hu_value
+        
+        logger.info(f"Synthetic volume generated: HU range [{volume.min():.1f}, {volume.max():.1f}]")
+        
+        return volume, layer_data
+
+    def run_synthetic_pipeline(
+        self,
+        shape: tuple[int, int, int],
+        tissue_type: str,
+        scan_id: str,
+        output_dir: str,
+        voxel_spacing: np.ndarray = np.array([1.0, 1.0, 1.0]),
+        decimate_ratio: float = 0.5,
+        smooth_iterations: int = 10,
+    ) -> PipelineResult:
+        """
+        Generate synthetic volume and run the full 3-phase pipeline.
+        Useful for testing, demonstration, or synthetic data generation.
+
+        Args:
+            shape: (D, H, W) volume dimensions
+            tissue_type: Type of anatomy to generate ('chest', 'head', 'abdomen')
+            scan_id: unique identifier for file naming
+            output_dir: base directory for mesh outputs
+            voxel_spacing: Voxel spacing in mm [z, y, x]
+            decimate_ratio: fraction of faces to keep for low-poly (0.5 = 50%)
+            smooth_iterations: number of Taubin smoothing passes
+
+        Returns:
+            PipelineResult with synthetic volume processing results
+        """
+        logger.info(f"Running synthetic pipeline for {tissue_type} with shape {shape}")
+        
+        # Generate synthetic volume
+        volume, layer_data = self.generate_synthetic_volume(shape, tissue_type, voxel_spacing)
+        
+        # Run the full pipeline
+        result = self.run(
+            volume=volume,
+            voxel_spacing=voxel_spacing,
+            scan_id=scan_id,
+            output_dir=output_dir,
+            decimate_ratio=decimate_ratio,
+            smooth_iterations=smooth_iterations,
+            use_synthetic=False,  # Already generated
+        )
+        
+        # Add synthetic layer data to result
+        if result.data_quality is None:
+            result.data_quality = {}
+        result.data_quality["synthetic_layers"] = layer_data
+        
+        return result
 
     # ===================================================================
     #  PUBLIC ENTRY POINT
@@ -171,6 +266,9 @@ class TransformationPipeline:
         output_dir: str,
         decimate_ratio: float = 0.5,
         smooth_iterations: int = 10,
+        use_synthetic: bool = False,
+        synthetic_shape: Optional[tuple[int, int, int]] = None,
+        synthetic_tissue_type: str = "chest",
     ) -> PipelineResult:
         """
         Execute the full 3-phase pipeline with automatic failsafe.
@@ -182,10 +280,22 @@ class TransformationPipeline:
             output_dir: base directory for mesh outputs
             decimate_ratio: fraction of faces to keep for low-poly (0.5 = 50%)
             smooth_iterations: number of Taubin smoothing passes
+            use_synthetic: if True, generate synthetic volume instead of using provided volume
+            synthetic_shape: shape for synthetic volume generation (D, H, W)
+            synthetic_tissue_type: tissue type for synthetic generation ('chest', 'head', 'abdomen')
         """
         result = PipelineResult(success=False, pipeline_used="new")
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
+
+        # Generate synthetic volume if requested
+        if use_synthetic:
+            if synthetic_shape is None:
+                synthetic_shape = (64, 128, 128)  # Default shape
+            volume, layer_data = self.generate_synthetic_volume(
+                synthetic_shape, synthetic_tissue_type, voxel_spacing
+            )
+            logger.info(f"Using synthetic {synthetic_tissue_type} volume for processing")
 
         volume = volume.astype(np.float32, copy=False)
         if volume.ndim != 3:
@@ -219,10 +329,7 @@ class TransformationPipeline:
             result.phases.append(PhaseResult(phase=2, success=True, duration_sec=dt, details=phase2.get("details", {})))
             result.meshes = phase2["meshes"]
             result.primary_mesh_path = phase2.get("primary_glb")
-            result.obj_mesh_path = phase2.get("primary_obj")
-            result.stl_mesh_path = phase2.get("primary_stl")
             result.layer_mesh_paths = phase2.get("layer_glb_paths", {})
-            result.layer_obj_paths = phase2.get("layer_obj_paths", {})
             result.mesh_quality = phase2.get("quality")
             logger.info(f"Phase 2 completed in {dt:.1f}s")
         except Exception as exc:
@@ -239,8 +346,6 @@ class TransformationPipeline:
             dt = time.perf_counter() - t0
             result.phases.append(PhaseResult(phase=3, success=True, duration_sec=dt, details=phase3.get("details", {})))
             result.low_poly_mesh_path = phase3.get("low_poly_glb")
-            result.low_poly_obj_path = phase3.get("low_poly_obj")
-            result.low_poly_stl_path = phase3.get("low_poly_stl")
             result.low_poly_quality = phase3.get("quality")
             logger.info(f"Phase 3 completed in {dt:.1f}s")
         except Exception as exc:
@@ -358,9 +463,12 @@ class TransformationPipeline:
         global_scale = None
 
         # ── Extract primary mesh (composite of all tissues) ────
+        logger.info("Phase 2: Extracting primary mesh...")
+        primary_start = time.perf_counter()
         primary_verts, primary_faces, primary_normals = self._extract_composite_mesh(
             volume, voxel_spacing,
         )
+        logger.info(f"Primary mesh extraction: {time.perf_counter() - primary_start:.2f}s")
 
         if primary_verts is not None and len(primary_faces) > 0:
             # Post-process
@@ -389,18 +497,15 @@ class TransformationPipeline:
             glb_path = str(out / f"{scan_id}.glb")
             self.mesh_gen.save_glb(primary_verts, primary_faces, primary_normals, glb_path)
 
-            # Save OBJ
-            obj_path = str(out / f"{scan_id}.obj")
-            save_obj(primary_verts, primary_faces, primary_normals, obj_path)
-
-            # Save STL
-            stl_path = str(out / f"{scan_id}.stl")
-            save_stl(primary_verts, primary_faces, primary_normals, stl_path)
-
             details["primary_quality"] = quality
 
         # ── Extract per-tissue layer meshes ─────────────────────
-        for tissue_name, config in TISSUE_CONFIGS.items():
+        # Limit to high-priority tissues to improve performance
+        priority_tissues = ["bone", "soft_tissue", "lung_fat"]  # Skip vessel and air for speed
+        logger.info(f"Phase 2: Extracting {len(priority_tissues)} tissue layers...")
+        layer_start = time.perf_counter()
+        for tissue_name in priority_tissues:
+            config = TISSUE_CONFIGS[tissue_name]
             try:
                 mask = seg_masks.get(tissue_name)
                 if mask is None or (mask > 0.5).sum() < 100:
@@ -415,7 +520,7 @@ class TransformationPipeline:
                 # Post-process
                 verts, faces, normals = postprocess_mesh(
                     verts, faces, normals,
-                    smooth_iterations=max(3, smooth_iterations // 2),
+                    smooth_iterations=max(2, smooth_iterations // 3),  # Reduce smoothing for speed
                 )
 
                 # Apply SAME center/scale as primary mesh for alignment
@@ -434,28 +539,22 @@ class TransformationPipeline:
                 self.mesh_gen.save_glb(verts, faces, normals, glb_path)
                 layer_glb[tissue_name] = glb_path
 
-                # Save OBJ
-                obj_path = str(out / f"{scan_id}_{tissue_name}.obj")
-                save_obj(verts, faces, normals, obj_path)
-                layer_obj[tissue_name] = obj_path
-
                 logger.info(f"Layer '{tissue_name}': {len(verts)} verts, {len(faces)} faces")
 
             except Exception as exc:
                 logger.warning(f"Layer '{tissue_name}' extraction failed: {exc}")
                 continue
 
+        logger.info(f"Tissue layer extraction: {time.perf_counter() - layer_start:.2f}s")
+
         result = {
             "meshes": meshes,
             "layer_glb_paths": layer_glb,
-            "layer_obj_paths": layer_obj,
             "details": details,
         }
 
         if "primary" in meshes:
             result["primary_glb"] = str(out / f"{scan_id}.glb")
-            result["primary_obj"] = str(out / f"{scan_id}.obj")
-            result["primary_stl"] = str(out / f"{scan_id}.stl")
             result["quality"] = meshes["primary"].quality
 
         return result
@@ -507,14 +606,6 @@ class TransformationPipeline:
         self.mesh_gen.save_glb(lp_verts, lp_faces, lp_normals, glb_path)
         result["low_poly_glb"] = glb_path
 
-        obj_path = str(out / f"{scan_id}_lowpoly.obj")
-        save_obj(lp_verts, lp_faces, lp_normals, obj_path)
-        result["low_poly_obj"] = obj_path
-
-        stl_path = str(out / f"{scan_id}_lowpoly.stl")
-        save_stl(lp_verts, lp_faces, lp_normals, stl_path)
-        result["low_poly_stl"] = stl_path
-
         result["details"]["original_faces"] = len(primary.faces)
         result["details"]["low_poly_faces"] = len(lp_faces)
         result["details"]["reduction_pct"] = f"{(1 - len(lp_faces)/len(primary.faces))*100:.0f}%"
@@ -556,10 +647,10 @@ class TransformationPipeline:
         best_verts, best_faces, best_normals = None, None, None
         best_score = -1
 
-        # Adaptive: try the 75th percentile of the body region
+        # Adaptive: try fewer iso-levels for speed (just 75th percentile)
         body = vol > -400
         if body.any():
-            percentiles = [50, 65, 75]
+            percentiles = [75]  # Reduced from [50, 65, 75] for speed
             body_vals = vol[body]
             for pct in percentiles:
                 iso = float(np.percentile(body_vals, pct))
@@ -704,14 +795,6 @@ class TransformationPipeline:
             glb_path = str(out / f"{scan_id}.glb")
             self.mesh_gen.save_glb(verts, faces, normals, glb_path)
             result.primary_mesh_path = glb_path
-
-            # Also try OBJ export in legacy mode
-            try:
-                obj_path = str(out / f"{scan_id}.obj")
-                save_obj(verts, faces, normals, obj_path)
-                result.obj_mesh_path = obj_path
-            except Exception:
-                pass
 
             result.success = True
             logger.info(f"Legacy fallback succeeded: {len(verts)} verts, {len(faces)} faces")
