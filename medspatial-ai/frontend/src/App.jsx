@@ -209,61 +209,72 @@ export default function App() {
   }, [selectScan]);
 
   return (
-    <div className="app-layout">
+    <div className="app-layout responsive">
       <Header scanStatus={scanStatus} activeScan={activeScan} />
 
       <div className="app-main">
         {/* ── Left Sidebar ──────────────────────────────────── */}
         <div className="sidebar">
           <UploadPanel onUploadComplete={handleUploadComplete} />
-
           {/* Scan List */}
           <div className="sidebar-section">
             <div className="sidebar-section-title">
               📁 Scans ({scans.length})
             </div>
-            {scans.map(scan => (
-              <div
-                key={scan.id}
-                className={`scan-item ${activeScan?.id === scan.id ? 'active' : ''}`}
-                onClick={() => selectScan(scan)}
-              >
-                <div className="scan-icon">
-                  {scan.modality === 'CT' ? '🫁' : scan.modality === 'XR' ? '🦴' : '🧠'}
-                </div>
-                <div className="scan-info">
-                  <div className="scan-name">
-                    {scan.body_part || scan.series_description || 'Unknown Scan'}
+            <div className="scan-list-container">
+              {scans.map(scan => (
+                <div
+                  key={scan.id}
+                  className={`scan-item ${activeScan?.id === scan.id ? 'active' : ''}`}
+                  onClick={() => selectScan(scan)}
+                >
+                  <div className="scan-icon">
+                    {scan.modality === 'CT' ? '🫁' : scan.modality === 'XR' ? '🦴' : '🧠'}
                   </div>
-                  <div className="scan-meta">
-                    {scan.modality || '—'} · {scan.num_slices} slices ·{' '}
-                    <span className={`badge badge-${scan.status === 'analyzed' ? 'success' : scan.status === 'reconstructed' ? 'info' : 'warning'}`}>
-                      {scan.status}
-                    </span>
+                  <div className="scan-info">
+                    <div className="scan-name">
+                      {scan.body_part || scan.series_description || 'Unknown Scan'}
+                    </div>
+                    <div className="scan-meta">
+                      {scan.modality || '—'} · {scan.num_slices} slices ·{' '}
+                      <span className={`badge badge-${scan.status === 'analyzed' ? 'success' : scan.status === 'reconstructed' ? 'info' : 'warning'}`}>
+                        {scan.status}
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
-            {scans.length === 0 && (
-              <div style={{ textAlign: 'center', padding: '16px', color: 'var(--text-muted)', fontSize: 13 }}>
-                No scans uploaded yet
+              ))}
+              {scans.length === 0 && (
+                <div style={{ textAlign: 'center', padding: '16px', color: 'var(--text-muted)', fontSize: 13 }}>
+                  No scans uploaded yet
+                </div>
+              )}
+
+              
+            {/* Layer Controls */}
+            {activeScan && (
+              <div className="sidebar-scrollable">
+                <div className="sidebar-section-title">
+                  📁 Scans ({scans.length})
+                </div>
+
+                {/* <div className="sidebar-scrollable"> */}
+                   <SliceViewer scanId={activeScan?.id} volumeDimensions={volumeDimensions} />
+                    <LayerControls
+                      layers={layers}
+                      layerUrls={layerUrls}
+                      onToggle={toggleLayer}
+                      onOpacityChange={setLayerOpacity}
+                    />
+                {/* </div> */}
+
+               
               </div>
             )}
-          </div>
-
-          {/* Layer Controls */}
-          {activeScan && (
-            <div className="sidebar-scrollable">
-              <LayerControls
-                layers={layers}
-                layerUrls={layerUrls}
-                onToggle={toggleLayer}
-                onOpacityChange={setLayerOpacity}
-              />
-              <SliceViewer scanId={activeScan?.id} volumeDimensions={volumeDimensions} />
             </div>
-          )}
+          </div>
         </div>
+
 
         {/* ── Center: 3D Viewer ─────────────────────────────── */}
         <div className="viewer-area">

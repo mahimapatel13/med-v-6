@@ -5,16 +5,16 @@
 
 :root {
   /* ── Color Palette ─────────────────────────────────────────── */
-  --bg-primary: #0a0e1a;
-  --bg-secondary: #111827;
-  --bg-tertiary: #1a2235;
-  --bg-elevated: #1e293b;
-  --bg-glass: rgba(17, 24, 39, 0.85);
-  --bg-hover: rgba(99, 102, 241, 0.08);
+  --bg-primary: #fffff;
+  --bg-secondary: #fffff;
+  --bg-tertiary: ##eff1f1;
+  --bg-elevated: #4a4a4a;
+  --bg-glass: rgba(240, 236, 236, 0.85);
+  --bg-hover: rgba(217, 217, 227, 0.08);
 
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-primary: #000000;
+  --text-secondary: #1b1919;
+  --text-muted: #555353;
   --text-accent: #818cf8;
 
   --accent-primary: #6366f1;
@@ -35,8 +35,8 @@
   --severity-critical: #dc2626;
 
   /* ── Borders ───────────────────────────────────────────────── */
-  --border-subtle: rgba(148, 163, 184, 0.08);
-  --border-default: rgba(148, 163, 184, 0.15);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.15);
   --border-accent: rgba(99, 102, 241, 0.3);
 
   /* ── Spacing ───────────────────────────────────────────────── */
@@ -234,6 +234,7 @@ body {
 }
 
 .sidebar-scrollable {
+  height: 70%;
   flex: 1;
   overflow-y: auto;
   padding: var(--space-md);
@@ -760,6 +761,12 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .scan-meta {
   font-size: 11px;
   color: var(--text-muted);
+}
+
+/* ── Scan List Container ─────────────────────────────────────── */
+.scan-list-container {
+  max-height: 200px; /* Adjust as needed */
+  overflow-y: auto;
 }
 
 /* ── Findings ─────────────────────────────────────────────────── */
