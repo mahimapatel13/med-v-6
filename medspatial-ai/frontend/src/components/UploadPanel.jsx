@@ -200,7 +200,7 @@ export default function UploadPanel({ onUploadComplete }) {
   const zoneShadow = isDragActive ? T.shadowFocus : 'none';
 
   return (
-    <section style={{ fontFamily: T.sans }}>
+    <section style={{ fontFamily: T.sans, padding: 20,border: 2, borderColor:'black'}}>
 
       {/* ── section label ── */}
       <div style={{
@@ -218,11 +218,11 @@ export default function UploadPanel({ onUploadComplete }) {
         }}>
           DICOM Upload
         </span>
-        <div style={{
+        {/* <div style={{
           flex:       1,
           height:     1,
           background: T.border,
-        }} />
+        }} /> */}
       </div>
 
       {/* ── drop zone ── */}

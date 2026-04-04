@@ -210,11 +210,11 @@ export default function App() {
 
   return (
     <div className="app-layout responsive">
-      <Header scanStatus={scanStatus} activeScan={activeScan} />
+      {/* <Header scanStatus={scanStatus} activeScan={activeScan} /> */}
 
       <div className="app-main">
         {/* ── Left Sidebar ──────────────────────────────────── */}
-        <div className="sidebar">
+        <div className="sidebar" >
           <UploadPanel onUploadComplete={handleUploadComplete} />
           {/* Scan List */}
           <div className="sidebar-section">
